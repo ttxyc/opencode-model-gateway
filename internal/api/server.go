@@ -199,6 +199,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if path == "/admin" || path == "/admin/" {
 		status = http.StatusOK
 		w.Header().Set("content-type", "text/html; charset=utf-8")
+		w.Header().Set("cache-control", "no-store")
 		b, _ := webFS.ReadFile("web/admin.html")
 		_, _ = w.Write(b)
 		return
@@ -206,6 +207,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if path == "/admin/tools" || path == "/admin/tools/" {
 		status = http.StatusOK
 		w.Header().Set("content-type", "text/html; charset=utf-8")
+		w.Header().Set("cache-control", "no-store")
 		b, _ := webFS.ReadFile("web/tools.html")
 		_, _ = w.Write(b)
 		return

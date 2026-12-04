@@ -546,7 +546,7 @@ $("msAddBtn").onclick = ()=>msAddAccount();
 $("msAddSaveBtn").onclick = ()=>msSaveAccount();
 $("msAddCancelBtn").onclick = ()=>$("msAddForm").classList.add("hidden");
 $("checkinStatusBtn").onclick = ()=>loadCheckin(true);
-$("checkinRunBtn").onclick = ()=>{ if(confirm("立即执行 WorkBuddy 签到（已签会跳过）？")) loadCheckin(false); };
+$("checkinRunBtn").onclick = ()=>loadCheckin(false);
 
 (async function start(){
   showMain();
