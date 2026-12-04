@@ -9,7 +9,7 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
 a{color:var(--accent);text-decoration:none}
-.wrap{max-width:1180px;margin:0 auto;padding:22px 24px 48px}
+.wrap{width:90%;margin:0 auto;padding:24px}
 .topline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
 h1{font-size:20px;margin:0 0 4px}.sub{color:var(--muted);font-size:13px;margin-bottom:18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:16px;margin-bottom:14px}
@@ -90,6 +90,22 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 6px;
       </div>
     </section>
 
+    <!-- WorkBuddy 每日签到 -->
+    <section class="card" id="checkinCard">
+      <div class="row between">
+        <div>
+          <div class="title">WorkBuddy 每日签到</div>
+          <div class="muted small">网关代签 CN/国际区；SYSTEM 任务由网关启动时自动安装（开机 + 每天 10:00）；令牌不离开网关</div>
+        </div>
+        <div class="row">
+          <button id="checkinStatusBtn">查看状态</button>
+          <button class="primary" id="checkinRunBtn">立即签到</button>
+        </div>
+      </div>
+      <div id="checkinMsg" class="small" style="margin-top:8px"></div>
+      <div id="checkinResults" class="small" style="margin-top:8px"></div>
+    </section>
+
     <!-- ModelScope -->
     <section class="card" id="msCard">
       <div class="row between">
@@ -140,19 +156,6 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 6px;
       </div>
       <div class="section-head" style="margin-top:14px"><div class="section-title">最近日志</div><span class="muted small" id="msLogFile">—</span></div>
       <pre class="log" id="msLog" style="max-height:340px">暂无日志</pre>
-    </section>
-
-    <!-- existing check-in -->
-    <section class="card">
-      <div class="checkin">
-        <div class="main">
-          <div class="row"><div class="title">WorkBuddy 每日签到</div><span class="pill"><span class="dot"></span>已整合</span></div>
-          <div class="muted small" style="margin-top:4px">SYSTEM 任务开机 + 每天 10:00 自动代签；网关启动时自动确保任务存在。</div>
-        </div>
-        <div class="muted small" id="checkinSummary">读取中…</div>
-        <div class="row"><button id="checkinStatusBtn">查看状态</button><button class="primary" id="checkinRunBtn">立即签到</button></div>
-      </div>
-      <div id="checkinMsg" class="small" style="margin-top:8px"></div>
     </section>
 
     <div class="footer-note">工具中心 · 数据来自网关内置模块；WorkBuddy 使用网关账号池；ModelScope 由网关内部调度并自动打开浏览器登录</div>
@@ -207,7 +210,7 @@ function showMain(){ $("tokenBox").classList.add("hidden"); $("main").classList.
 
 async function loadAll(){
   $("sub").textContent = "加载中…";
-  await Promise.allSettled([loadWB(), loadMS(), loadCheckin()]);
+  await Promise.allSettled([loadWB(), loadMS()]);
   $("sub").textContent = "工具中心 · 数据来自网关内置模块";
 }
 
@@ -498,28 +501,30 @@ async function msSaveAccount(){
 }
 
 async function loadCheckin(dryRun=true){
+  const btn = dryRun ? $("checkinStatusBtn") : $("checkinRunBtn");
+  btn.disabled = true;
+  $("checkinMsg").className = "muted small";
+  $("checkinMsg").textContent = dryRun ? "查询签到状态中…" : "执行签到中…";
   try{
     const r = await api("/admin/api/workbuddy/checkin",{method:"POST",body:JSON.stringify({region:"all",dryRun})});
     const res = r.result || {};
-    const items = res.results || [];
-    const cn = items.find(x=>x.region==="cn");
-    const global = items.find(x=>x.region==="global");
-    const parts = [];
-    if(cn) parts.push(`CN ${cn.label||""} · ${cn.state||""} · 连登 ${cn.streakDays||0} 天`);
-    if(global) parts.push(`国际区 ${global.state||""}${global.active===false?"（无活动）":""}`);
-    $("checkinSummary").textContent = parts.join(" · ") || "—";
-    $("checkinMsg").className = res.failed>0 ? "err small" : "muted small";
-    $("checkinMsg").textContent = `success=${res.success||0} already=${res.already||0} eligible=${res.eligible||0} skipped=${res.skipped||0} failed=${res.failed||0}`;
+    $("checkinMsg").className = (res.failed>0) ? "err small" : "ok small";
+    $("checkinMsg").textContent = `success=${res.success||0} already=${res.already||0} eligible=${res.eligible||0} skipped=${res.skipped||0} failed=${res.failed||0} totalCredit=${res.totalCredit||0}`;
+    $("checkinResults").innerHTML = (res.results||[]).map(x=>{
+      const parts=[esc(x.label||x.id),esc(x.region),esc(x.state),`active=${x.active}`,`today=${x.todayCheckedIn}`];
+      if(x.credit) parts.push(`credit=${x.credit}`);
+      if(x.streakDays) parts.push(`streak=${x.streakDays}`);
+      if(x.message) parts.push(esc(x.message));
+      let line=`<div class="mono">${parts.join(" · ")}`;
+      if(x.error) line+=` <span class="err">${esc(x.error)}</span>`;
+      return line+"</div>";
+    }).join("");
   }catch(e){
     $("checkinMsg").className = "err small";
-    $("checkinMsg").textContent = "签到查询失败：" + e.message;
+    $("checkinMsg").textContent = e.message;
+  }finally{
+    btn.disabled = false;
   }
-}
-
-async function checkinRun(){
-  $("checkinRunBtn").disabled = true;
-  await loadCheckin(false);
-  $("checkinRunBtn").disabled = false;
 }
 
 $("loginBtn").onclick = async ()=>{
@@ -541,7 +546,7 @@ $("msAddBtn").onclick = ()=>msAddAccount();
 $("msAddSaveBtn").onclick = ()=>msSaveAccount();
 $("msAddCancelBtn").onclick = ()=>$("msAddForm").classList.add("hidden");
 $("checkinStatusBtn").onclick = ()=>loadCheckin(true);
-$("checkinRunBtn").onclick = ()=>checkinRun();
+$("checkinRunBtn").onclick = ()=>{ if(confirm("立即执行 WorkBuddy 签到（已签会跳过）？")) loadCheckin(false); };
 
 (async function start(){
   showMain();
