@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/ttxyc/opencode-model-gateway/internal/modelscope"
 )
@@ -232,7 +231,3 @@ func writeRawJSON(w http.ResponseWriter, status int, raw []byte) {
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
-
-// toolTimeout is deliberately independent from the browser request so a
-// refresh/reconnect does not abort the user task halfway.
-const toolTimeout = 60 * time.Second
