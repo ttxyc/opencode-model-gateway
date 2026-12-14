@@ -63,10 +63,15 @@ type msState struct {
 	Initialized  bool
 }
 
+type ProxyResolver interface {
+	RoundTripper(provider string) http.RoundTripper
+}
+
 type Router struct {
 	cfg    *config.Config
 	log    *logx.Logger
 	client *http.Client
+	proxy  ProxyResolver
 
 	mu       sync.Mutex
 	initMu   sync.Mutex
@@ -89,6 +94,7 @@ type ProviderStatus struct {
 
 type KeyStatus struct {
 	Key          string     `json:"key"`
+	KeyFull      string     `json:"keyFull,omitempty"`
 	KeyHash      string     `json:"keyHash"`
 	Balance      *float64   `json:"balance"`
 	BalanceAt    *time.Time `json:"balanceAt,omitempty"`
@@ -119,6 +125,17 @@ func New(cfg *config.Config, log *logx.Logger) *Router {
 	}
 	r.loadPersistedState()
 	return r
+}
+
+func (r *Router) SetProxyResolver(p ProxyResolver) {
+	r.proxy = p
+}
+
+func (r *Router) clientFor(provider string) *http.Client {
+	if r.proxy == nil {
+		return r.client
+	}
+	return &http.Client{Timeout: 10 * time.Second, Transport: r.proxy.RoundTripper(provider)}
 }
 
 // loadPersistedState restores the last-known balances and Cline/Atria cooldowns
@@ -371,7 +388,7 @@ func (r *Router) noBalance(provider string) bool {
 }
 
 func (r *Router) fetchBalance(ctx context.Context, provider, key string) (*float64, error) {
-	client := r.client
+	client := r.clientFor(provider)
 	if r.Kind(provider) == KindModelScope {
 		url := os.Getenv("KEY_ROUTER_MS_BALANCE_URL")
 		if url == "" {
@@ -975,7 +992,7 @@ func (r *Router) ValidateKey(ctx context.Context, provider, key string) (*float6
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := r.client.Do(req)
+	resp, err := r.clientFor(provider).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1130,10 +1147,38 @@ func (r *Router) writeKeysLocked(provider string, keys []string) error {
 func (r *Router) Status() []ProviderStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.statusLocked()
+	return r.statusLocked(false)
 }
 
-func (r *Router) statusLocked() []ProviderStatus {
+func (r *Router) AdminStatus() []ProviderStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.statusLocked(true)
+}
+
+func cleanErrText(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteByte(' ')
+		case r < 32 || r == 127:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if len(out) > 280 {
+		out = out[:280] + "…"
+	}
+	return out
+}
+
+func (r *Router) statusLocked(full bool) []ProviderStatus {
 	var out []ProviderStatus
 	for id := range r.cfg.Providers {
 		ps := ProviderStatus{ID: id, Label: r.cfg.Providers[id].Label, BalanceSupported: !r.noBalance(id)}
@@ -1143,10 +1188,13 @@ func (r *Router) statusLocked() []ProviderStatus {
 				Key:          Mask(k),
 				KeyHash:      Hash(k),
 				Balance:      s.Balance,
-				BalanceError: s.BalanceError,
+				BalanceError: cleanErrText(s.BalanceError),
 				BalanceStale: s.BalanceFromDisk,
-				LastError:    s.LastError,
+				LastError:    cleanErrText(s.LastError),
 				Exhausted:    r.ms.Exhausted[Hash(k)],
+			}
+			if full {
+				ks.KeyFull = k
 			}
 			if !s.BalanceAt.IsZero() {
 				t := s.BalanceAt
@@ -1180,7 +1228,7 @@ func (r *Router) writeState() {
 func (r *Router) writeStateLocked() {
 	payload := map[string]any{
 		"updatedAt": time.Now().UTC(),
-		"providers": r.statusLocked(),
+		"providers": r.statusLocked(false),
 	}
 	b, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {

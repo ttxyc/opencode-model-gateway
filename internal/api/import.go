@@ -102,7 +102,7 @@ func (s *Server) handleImportKeys(w http.ResponseWriter, r *http.Request, reques
 		s.router.RefreshProvider(context.Background(), provider, true)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "reports": reports, "skipped": skipped, "providers": s.router.Status(),
+		"ok": true, "reports": reports, "skipped": skipped, "providers": s.router.AdminStatus(),
 	})
 	return http.StatusOK
 }

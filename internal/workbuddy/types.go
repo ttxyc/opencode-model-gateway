@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -197,6 +198,14 @@ func NewManager(stateFile string, log *logx.Logger) *Manager {
 }
 
 func (m *Manager) SetEndpoints(ep Endpoints) { m.ep = ep }
+
+// SetProxy routes WorkBuddy auth/credits requests through fn. The caller decides
+// per host: global regions may use the gateway proxy, CN stays direct.
+func (m *Manager) SetProxy(fn func(*http.Request) (*url.URL, error)) {
+	if t, ok := m.client.Transport.(*http.Transport); ok {
+		t.Proxy = fn
+	}
+}
 
 func (m *Manager) logInfo(msg string, kv map[string]any) {
 	if m.log != nil {

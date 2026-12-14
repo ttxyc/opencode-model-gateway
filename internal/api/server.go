@@ -27,6 +27,7 @@ import (
 	"github.com/ttxyc/opencode-model-gateway/internal/config"
 	"github.com/ttxyc/opencode-model-gateway/internal/logx"
 	"github.com/ttxyc/opencode-model-gateway/internal/modelscope"
+	"github.com/ttxyc/opencode-model-gateway/internal/proxy"
 	"github.com/ttxyc/opencode-model-gateway/internal/router"
 	"github.com/ttxyc/opencode-model-gateway/internal/workbuddy"
 )
@@ -98,10 +99,10 @@ type Server struct {
 
 	client    *http.Client
 	transport *http.Transport
+	proxy     *proxy.Manager
 
-	wb       *workbuddy.Manager
-	wbClient *http.Client
-	ms       *modelscope.Manager
+	wb *workbuddy.Manager
+	ms *modelscope.Manager
 
 	modelsMu       sync.RWMutex
 	catalogWriteMu sync.Mutex
@@ -121,6 +122,8 @@ func New(cfg *config.Config, r *router.Router, log *logx.Logger, opts Options) *
 		DisableCompression:    false,
 	}
 	client := &http.Client{Transport: transport}
+	pm := proxy.New(filepath.Dir(cfg.Paths.State), transport, log)
+	r.SetProxyResolver(pm)
 	max := opts.MaxConcurrent
 	if max <= 0 {
 		max = cfg.Limits.MaxConcurrent
@@ -129,20 +132,13 @@ func New(cfg *config.Config, r *router.Router, log *logx.Logger, opts Options) *
 		cfg: cfg, router: r, log: log, version: opts.Version, started: opts.StartedAt,
 		update: opts.Update, apply: opts.ApplyUpdate,
 		adminTok: opts.AdminToken, clientTok: opts.ClientToken,
-		client: client, transport: transport,
+		client: client, transport: transport, proxy: pm,
 	}
-	// WorkBuddy uses its own credential store and a proxy-free client. The
-	// generic transport above keeps honouring HTTPS_PROXY for update checks and
-	// the other providers; nothing here changes that path.
+	// WorkBuddy keeps its own credential store. CN traffic stays direct; the
+	// global region may opt into the same per-provider proxy as other platforms.
 	stateFile := filepath.Join(filepath.Dir(cfg.Paths.State), "workbuddy.json")
 	s.wb = workbuddy.NewManager(stateFile, log)
-	s.wbClient = &http.Client{Transport: &http.Transport{
-		Proxy:                 nil,
-		ResponseHeaderTimeout: time.Duration(cfg.Limits.HeadersTimeoutMS) * time.Millisecond,
-		MaxIdleConns:          60,
-		MaxIdleConnsPerHost:   20,
-		IdleConnTimeout:       90 * time.Second,
-	}}
+	s.wb.SetProxy(s.workBuddyProxyFunc())
 	s.ms = modelscope.NewManager(filepath.Dir(cfg.Paths.State), cfg.Paths.Logs)
 	s.setupModelScopeLogin()
 	if s.adminTok == "" {
@@ -155,6 +151,38 @@ func New(cfg *config.Config, r *router.Router, log *logx.Logger, opts Options) *
 	s.loadCatalog()
 	_ = max
 	return s
+}
+
+func (s *Server) providerClient(provider string) *http.Client {
+	if s.proxy == nil {
+		return s.client
+	}
+	return &http.Client{Transport: s.proxy.RoundTripper(provider)}
+}
+
+func (s *Server) workBuddyProxyFunc() func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if s.proxy == nil || !s.proxy.Enabled(workbuddy.KindGlobal) {
+			return nil, nil
+		}
+		host := strings.ToLower(req.URL.Hostname())
+		if host == "workbuddy.ai" || strings.HasSuffix(host, ".workbuddy.ai") ||
+			host == "codebuddy.ai" || strings.HasSuffix(host, ".codebuddy.ai") {
+			return s.proxy.URLObject(), nil
+		}
+		return nil, nil
+	}
+}
+
+func (s *Server) proxyURL() string {
+	if s.proxy == nil {
+		return ""
+	}
+	return s.proxy.URL()
+}
+
+func (s *Server) proxyEnabled(provider string) bool {
+	return s.proxy != nil && s.proxy.Enabled(provider)
 }
 
 func rid() string {
@@ -487,7 +515,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, requestID, p
 		copyRequestHeaders(req, r)
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := s.client.Do(req)
+		resp, err := s.providerClient(pid).Do(req)
 		if err != nil {
 			if cancel != nil {
 				cancel()
@@ -737,7 +765,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, requestID, 
 	switch path {
 	case "/admin/api/status":
 		out := map[string]any{
-			"ok": true, "version": s.version, "providers": s.router.Status(),
+			"ok": true, "version": s.version, "providers": s.router.AdminStatus(),
 			"counters": map[string]any{"requests": s.requests.Load(), "chatRequests": s.chatReqs.Load(), "active": s.active.Load()},
 		}
 		if s.update != nil {
@@ -771,7 +799,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, requestID, 
 				return http.StatusBadRequest
 			}
 			s.router.RefreshProvider(r.Context(), body.Provider, true)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "balance": balance, "providers": s.router.Status()})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "balance": balance, "providers": s.router.AdminStatus()})
 			return http.StatusOK
 		}
 		if r.Method == http.MethodDelete {
@@ -787,7 +815,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, requestID, 
 				writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "key_delete_failed", requestID)
 				return http.StatusBadRequest
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "providers": s.router.Status()})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "providers": s.router.AdminStatus()})
 			return http.StatusOK
 		}
 	case "/admin/api/export-keys":
@@ -830,6 +858,8 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, requestID, 
 		return s.handleCatalogCheck(w, r, requestID)
 	case "/admin/api/model-catalog/apply":
 		return s.handleCatalogApply(w, r, requestID)
+	case "/admin/api/provider-proxy":
+		return s.handleProviderProxy(w, r, requestID)
 	case "/admin/api/update/check":
 		if s.update == nil || !s.update.Enabled() {
 			writeError(w, http.StatusBadRequest, "自动更新未启用", "invalid_request_error", "update_disabled", requestID)
@@ -875,4 +905,47 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, requestID, 
 	}
 	writeError(w, http.StatusNotFound, "未知管理接口", "invalid_request_error", "not_found", requestID)
 	return http.StatusNotFound
+}
+
+func (s *Server) handleProviderProxy(w http.ResponseWriter, r *http.Request, requestID string) int {
+	if s.proxy == nil {
+		writeError(w, http.StatusInternalServerError, "代理管理器未初始化", "gateway_error", "proxy_unavailable", requestID)
+		return http.StatusInternalServerError
+	}
+	if r.Method == http.MethodPost {
+		var body struct {
+			Provider string `json:"provider"`
+			UseProxy bool   `json:"useProxy"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "JSON 无效", "invalid_request_error", "invalid_json", requestID)
+			return http.StatusBadRequest
+		}
+		provider := strings.TrimSpace(body.Provider)
+		if provider == "" {
+			writeError(w, http.StatusBadRequest, "provider 不能为空", "invalid_request_error", "invalid_input", requestID)
+			return http.StatusBadRequest
+		}
+		p, ok := s.cfg.Providers[provider]
+		if !ok {
+			writeError(w, http.StatusNotFound, "未知服务商: "+provider, "invalid_request_error", "provider_not_found", requestID)
+			return http.StatusNotFound
+		}
+		if p.Kind == workbuddy.KindCN || provider == workbuddy.KindCN {
+			writeError(w, http.StatusBadRequest, "WorkBuddy 国内区使用独立直连通道，不支持代理开关", "invalid_request_error", "proxy_unsupported", requestID)
+			return http.StatusBadRequest
+		}
+		if err := s.proxy.SetEnabled(provider, body.UseProxy); err != nil {
+			writeError(w, http.StatusBadRequest, "保存代理开关失败: "+err.Error(), "gateway_error", "proxy_toggle_failed", requestID)
+			return http.StatusBadRequest
+		}
+	} else if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "只支持 GET/POST", "invalid_request_error", "method_not_allowed", requestID)
+		return http.StatusMethodNotAllowed
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "proxyURL": s.proxyURL(), "available": s.proxy.Available(),
+		"providers": s.proxy.Snapshot(),
+	})
+	return http.StatusOK
 }

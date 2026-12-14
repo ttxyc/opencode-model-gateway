@@ -36,11 +36,6 @@ func Run(ctx context.Context, home string, opts Options) error {
 	})
 	r := router.New(cfg, log)
 	initCtx, cancelInit := context.WithTimeout(ctx, 30*time.Second)
-	go func() {
-		r.RefreshAll(initCtx)
-		cancelInit()
-		log.Info("router_ready", map[string]any{"providers": r.Status()})
-	}()
 
 	// Keep the concrete pointer separate: assigning a nil *updater.Manager
 	// directly to the api.UpdateManager interface would produce a non-nil
@@ -55,6 +50,11 @@ func Run(ctx context.Context, home string, opts Options) error {
 		Version: opts.Version, StartedAt: time.Now(), Update: update, ApplyUpdate: opts.ApplyFunc,
 		AdminToken: cfg.AdminToken, ClientToken: cfg.ClientToken,
 	})
+	go func() {
+		r.RefreshAll(initCtx)
+		cancelInit()
+		log.Info("router_ready", map[string]any{"providers": r.Status()})
+	}()
 	go runModelScopeScheduler(ctx, server.ModelScopeManager(), log)
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port))

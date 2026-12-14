@@ -94,7 +94,7 @@ func (s *Server) handleWorkBuddyChat(w http.ResponseWriter, r *http.Request, req
 			for k, v := range workbuddy.ChatHeaders(*acc, token) {
 				req.Header.Set(k, v)
 			}
-			return s.wbClient.Do(req)
+			return s.providerClient(providerID).Do(req)
 		}
 
 		resp, err := send(prepared)

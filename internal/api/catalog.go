@@ -62,6 +62,7 @@ type catalogProvider struct {
 	Fetched    bool           `json:"fetched"`
 	Removed    []string       `json:"removed,omitempty"`
 	Error      string         `json:"error,omitempty"`
+	UseProxy   bool           `json:"useProxy"`
 }
 
 type detectedMeta struct {
@@ -151,7 +152,7 @@ func (s *Server) catalogSnapshot() []catalogProvider {
 	snaps := s.snapshotProviders()
 	out := make([]catalogProvider, 0, len(snaps))
 	for _, p := range snaps {
-		cp := catalogProvider{ID: p.ID, Label: p.Label, Kind: p.Kind, Configured: cloneStrings(p.Models)}
+		cp := catalogProvider{ID: p.ID, Label: p.Label, Kind: p.Kind, Configured: cloneStrings(p.Models), UseProxy: s.proxyEnabled(p.ID)}
 		for _, m := range p.Models {
 			cp.Models = append(cp.Models, catalogModel{ID: m, Configured: true, Meta: p.Meta[m]})
 		}
@@ -165,7 +166,7 @@ func (s *Server) handleCatalogGet(w http.ResponseWriter, r *http.Request) int {
 		writeError(w, http.StatusMethodNotAllowed, "只支持 GET", "invalid_request_error", "method_not_allowed", "")
 		return http.StatusMethodNotAllowed
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "providers": s.catalogSnapshot()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proxyURL": s.proxyURL(), "providers": s.catalogSnapshot()})
 	return http.StatusOK
 }
 
@@ -230,6 +231,9 @@ func (s *Server) handleCatalogCheck(w http.ResponseWriter, r *http.Request, requ
 		out = append(out, (<-ch).cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	for i := range out {
+		out[i].UseProxy = s.proxyEnabled(out[i].ID)
+	}
 	if body.Prune {
 		for i := range out {
 			cp := &out[i]
@@ -403,7 +407,7 @@ func (s *Server) fetchOpenAIModelList(ctx context.Context, p providerSnapshot, k
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Accept", "application/json")
-	resp, err := s.client.Do(req)
+	resp, err := s.providerClient(p.ID).Do(req)
 	if err != nil {
 		return nil, err
 	}

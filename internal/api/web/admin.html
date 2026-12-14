@@ -28,6 +28,23 @@ th{color:var(--muted);font-weight:500}
 .tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid var(--line);color:var(--muted)}
 .tag.ok{color:var(--ok);border-color:#1d5a40}.tag.bad{color:var(--bad);border-color:#5a2a2e}.tag.warn{color:var(--warn);border-color:#5a4720}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+#providers{display:block}
+#providers .card{overflow-x:auto}
+#providers table{table-layout:auto}
+#providers th:nth-child(1),#providers td:nth-child(1){white-space:nowrap}
+#providers th:nth-child(2),#providers td:nth-child(2),
+#providers th:nth-child(3),#providers td:nth-child(3),
+#providers th:nth-child(4),#providers td:nth-child(4){width:1%;white-space:nowrap}
+#providers th:nth-child(4),#providers td:nth-child(4){text-align:right}
+.switch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none;margin-left:4px}
+.switch input{position:absolute;opacity:0;width:0;height:0}
+.switch .track{position:relative;width:36px;height:20px;border-radius:999px;background:#2a2f3a;border:1px solid var(--line);transition:background .15s,border-color .15s}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch input:checked + .track{background:var(--accent);border-color:var(--accent)}
+.switch input:checked + .track::after{transform:translateX(16px)}
+.switch input:focus-visible + .track{outline:2px solid var(--accent);outline-offset:2px}
+.switch input:disabled + .track{opacity:.45}
+.switch input:disabled ~ span{opacity:.6}
 .muted{color:var(--muted)}.small{font-size:12px}.err{color:var(--bad);white-space:pre-wrap}#importMsg{white-space:pre-wrap}.ok{color:var(--ok)}
 .hidden{display:none}.banner{padding:9px 12px;border-radius:8px;background:#1b2333;border:1px solid #2b3a56;margin-bottom:12px}
 .progress-track{height:8px;background:#0d1016;border:1px solid var(--line);border-radius:999px;overflow:hidden}
@@ -91,6 +108,7 @@ th{color:var(--muted);font-weight:500}
           <div style="font-weight:600">key配置</div>
           <div class="muted small">导入或导出 quota-line.json；默认合并追加，不覆盖已有 key</div>
         </div>
+        <label class="muted small"><input id="showKeys" type="checkbox" checked> 显示完整 key</label>
       </div>
       <div class="row" style="margin-top:10px">
         <input id="importFile" type="file" accept=".json,application/json" class="hidden">
@@ -120,7 +138,7 @@ th{color:var(--muted);font-weight:500}
       <div id="wbRegions" style="margin-top:10px"></div>
     </div>
 
-    <div id="providers" class="grid"></div>
+    <div id="providers"></div>
 
     <div class="card" id="catalogCard">
       <div class="row" style="justify-content:space-between">
@@ -164,9 +182,10 @@ th{color:var(--muted);font-weight:500}
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-const state = { token: localStorage.getItem("gw_admin_token") || "", data: null, update: null, wb: null, catalog: null, catalogShow: {}, wbPoll: null, updatePoll: null, updateRestartChecks: 0 };
+const state = { token: localStorage.getItem("gw_admin_token") || "", data: null, update: null, wb: null, catalog: null, catalogShow: {}, proxyURL: "", showKeys: true, wbPoll: null, updatePoll: null, updateRestartChecks: 0 };
 
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function cleanErr(s){return String(s??"").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"·").slice(0,240);}
 function fmtBalance(v){return v===null||v===undefined?"—":Number(v).toLocaleString();}
 function fmtTime(v){if(!v)return"—";const d=new Date(v);return isNaN(d)?String(v):d.toLocaleString();}
 function tag(k, supported=true){
@@ -204,9 +223,9 @@ function render(){
         <thead><tr><th>key</th><th>余额</th><th>状态</th><th></th></tr></thead>
         <tbody>
         ${(p.keys||[]).map(k=>`<tr>
-          <td class="mono">${esc(k.key)}</td>
+          <td class="mono">${esc(state.showKeys && k.keyFull ? k.keyFull : k.key)}</td>
           <td>${p.balanceSupported===false?'<span class="muted">不适用</span>':fmtBalance(k.balance)}</td>
-          <td>${tag(k, p.balanceSupported!==false)} ${k.balanceError?`<span class="muted small">${esc(k.balanceError)}</span>`:""}</td>
+          <td>${tag(k, p.balanceSupported!==false)} ${k.balanceError?`<span class="tag warn" title="${esc(cleanErr(k.balanceError))}">余额刷新失败</span>`:""}</td>
           <td style="text-align:right"><button class="danger small" data-del="${esc(p.id)}" data-hash="${esc(k.keyHash)}">删除</button></td>
         </tr>`).join("") || '<tr><td colspan="4" class="muted">暂无 key</td></tr>'}
         </tbody>
@@ -263,6 +282,7 @@ function renderCatalog(){
     const showAll=!!state.catalogShow[p.id];
     const shown=configured.concat(showAll?added:[]);
     const upstreamCount=rows.filter(m=>m.upstream).length;
+    const isCN=String(p.kind||"")==="workbuddy";
     return `<div class="card" style="background:#12151b;margin-bottom:10px">
       <div class="row" style="justify-content:space-between">
         <div><b>${esc(p.label||p.id)}</b> <span class="muted small">${esc(p.id)}</span>
@@ -274,6 +294,11 @@ function renderCatalog(){
           ${added.length?`<button class="small" data-cat-add="${esc(p.id)}">勾选全部新增</button>`:""}
           <button class="small" data-cat-check="${esc(p.id)}" title="检查上游并自动移除上游已不存在的模型">检查此平台</button>
           <button class="small primary" data-cat-save="${esc(p.id)}" title="把本平台勾选的模型与元数据写入网关配置">保存配置</button>
+          <label class="switch" title="${isCN?"WorkBuddy 国内区使用独立直连通道，不支持代理开关":"经本机代理访问该平台："+esc(state.proxyURL||"未配置")}">
+            <input type="checkbox" data-proxy-toggle="${esc(p.id)}" ${p.useProxy?"checked":""} ${isCN?"disabled":""}>
+            <span class="track"></span>
+            <span class="muted small">启用代理</span>
+          </label>
         </div>
       </div>
       <div style="overflow-x:auto"><table style="margin-top:8px">
@@ -294,12 +319,27 @@ function renderCatalog(){
   });
   document.querySelectorAll("[data-cat-check]").forEach(b=>b.onclick=()=>checkCatalog(b.dataset.catCheck));
   document.querySelectorAll("[data-cat-save]").forEach(b=>b.onclick=()=>saveCatalogProvider(b.dataset.catSave));
+  document.querySelectorAll("[data-proxy-toggle]").forEach(b=>b.onchange=()=>toggleProviderProxy(b));
   $("catalogApplyBtn").disabled=false;
+}
+async function toggleProviderProxy(el){
+  const pid=el.dataset.proxyToggle, on=el.checked;
+  el.disabled=true;
+  try{
+    const r=await api("/admin/api/provider-proxy",{method:"POST",body:JSON.stringify({provider:pid,useProxy:on})});
+    state.proxyURL=r.proxyURL||state.proxyURL||"";
+    const p=((state.catalog&&state.catalog.providers)||[]).find(x=>x.id===pid);
+    if(p) p.useProxy=on;
+    catSay("ok",`${pid} 已${on?"开启":"关闭"}代理${state.proxyURL?`（${state.proxyURL}）`:""}`);
+  }catch(e){
+    el.checked=!on;
+    catSay("err",e.message);
+  }finally{ el.disabled=false; }
 }
 async function loadCatalog(){
   try{
     const r=await api("/admin/api/model-catalog");
-    state.catalog=r; renderCatalog();
+    state.catalog=r; state.proxyURL=r.proxyURL||state.proxyURL||""; renderCatalog();
   }catch(e){ catSay("err","读取模型目录失败："+e.message); }
 }
 async function checkCatalog(provider){
@@ -629,6 +669,8 @@ async function applyUpdate(){
 $("loginBtn").onclick=async()=>{ state.token=$("token").value.trim(); localStorage.setItem("gw_admin_token",state.token); $("loginErr").textContent=""; try{await load();}catch(e){$("loginErr").textContent=e.message;} };
 $("token").addEventListener("keydown",e=>{if(e.key==="Enter")$("loginBtn").click();});
 $("refreshBtn").onclick=()=>load().catch(e=>alert(e.message));
+$("showKeys").checked=state.showKeys;
+$("showKeys").onchange=()=>{state.showKeys=$("showKeys").checked; render();};
 $("logoutBtn").onclick=()=>{localStorage.removeItem("gw_admin_token");location.reload();};
 async function importKeys(content){
   if(!content || !content.trim()){ $("importMsg").className="err small"; $("importMsg").textContent="没有可导入的内容"; return; }
