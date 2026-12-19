@@ -281,3 +281,57 @@ func TestWorkBuddyCreditsEndpoint(t *testing.T) {
 		t.Fatalf("credits response leaked tokens: %s", out)
 	}
 }
+
+func TestWorkBuddyAdminCreditsByAccount(t *testing.T) {
+	ts, _, s, _, _, _ := newWorkBuddyHarness(t, false)
+	//billingHost 优先用账号 domain，测试里清空域名才能走 httptest 端点
+	if acc, ok := s.wb.Find("user:u1"); ok {
+		acc.Domain = ""
+		if _, err := s.wb.Upsert(acc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.wb.Upsert(workbuddy.Account{
+		ID: "user:g1", Label: "global-tester", Region: workbuddy.RegionGlobal,
+		UserID: "g1", AccessToken: "wb-access", RefreshToken: "wb-refresh",
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/admin/api/workbuddy/credits", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
+	}
+	var doc struct {
+		Accounts []struct {
+			ID      string   `json:"id"`
+			Region  string   `json:"region"`
+			Credits *float64 `json:"credits"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Accounts) != 2 {
+		t.Fatalf("accounts=%d body=%s", len(doc.Accounts), raw)
+	}
+	seen := map[string]bool{}
+	for _, a := range doc.Accounts {
+		seen[a.Region] = true
+		if a.Credits == nil || *a.Credits != 1234.5 {
+			t.Fatalf("account %s credits=%v body=%s", a.ID, a.Credits, raw)
+		}
+	}
+	if !seen[workbuddy.RegionCN] || !seen[workbuddy.RegionGlobal] {
+		t.Fatalf("missing region in %s", raw)
+	}
+	if strings.Contains(string(raw), "wb-access") || strings.Contains(string(raw), "wb-refresh") {
+		t.Fatalf("credits response leaked tokens: %s", raw)
+	}
+}

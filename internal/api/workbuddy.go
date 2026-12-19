@@ -280,6 +280,23 @@ func (s *Server) handleAdminWorkBuddy(w http.ResponseWriter, r *http.Request, re
 		})
 		return http.StatusOK
 
+	// 管理页 WorkBuddy 账号池：按账号返回积分（国内区 + 国际区；复用 FetchCredits 的 60s 缓存）
+	case "/admin/api/workbuddy/credits":
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, "只支持 GET", "invalid_request_error", "method_not_allowed", requestID)
+			return http.StatusMethodNotAllowed
+		}
+		credits := make([]workbuddy.CreditAccount, 0)
+		for _, region := range []string{workbuddy.RegionCN, workbuddy.RegionGlobal} {
+			res, err := s.wb.FetchCredits(r.Context(), region)
+			if err != nil {
+				continue //该区域没有账号，跳过
+			}
+			credits = append(credits, res.Accounts...)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "accounts": credits})
+		return http.StatusOK
+
 	case "/admin/api/workbuddy/import":
 		if r.Method != http.MethodPost {
 			writeError(w, http.StatusMethodNotAllowed, "只支持 POST", "invalid_request_error", "method_not_allowed", requestID)

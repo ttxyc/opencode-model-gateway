@@ -182,7 +182,7 @@ th{color:var(--muted);font-weight:500}
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-const state = { token: localStorage.getItem("gw_admin_token") || "", data: null, update: null, wb: null, catalog: null, catalogShow: {}, proxyURL: "", showKeys: true, wbPoll: null, updatePoll: null, updateRestartChecks: 0 };
+const state = { token: localStorage.getItem("gw_admin_token") || "", data: null, update: null, wb: null, wbCredits: null, catalog: null, catalogShow: {}, proxyURL: "", showKeys: true, wbPoll: null, updatePoll: null, updateRestartChecks: 0 };
 
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function cleanErr(s){return String(s??"").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"·").slice(0,240);}
@@ -425,6 +425,16 @@ function wbTag(a){
   if(a.status==="exhausted") return '<span class="tag warn">耗尽/冷却</span>';
   return '<span class="tag ok">可用</span>';
 }
+function wbCreditCell(id){
+  const list = (state.wbCredits && state.wbCredits.accounts) || [];
+  const c = list.find(x => x.id === id);
+  if(!c) return '<span class="muted">—</span>';
+  if(c.error) return `<span class="tag warn" title="${esc(cleanErr(c.error))}">查询失败</span>`;
+  if(c.unlimited) return '<span class="tag ok">不限</span>';
+  if(c.credits === null || c.credits === undefined) return '<span class="muted">—</span>';
+  const segs = Array.isArray(c.segments) ? c.segments.length : 0;
+  return `<span title="${segs} 个积分包">${fmtBalance(c.credits)}</span>`;
+}
 function renderWB(){
   const d = state.wb; if(!d) return;
   const groups = {cn:[], global:[]};
@@ -436,20 +446,21 @@ function renderWB(){
         <div><b>${label[r]}</b> <span class="muted small">${(groups[r]||[]).length} 个账号</span></div>
       </div>
       <table>
-        <thead><tr><th>账号</th><th>域</th><th>令牌到期</th><th>状态</th><th></th></tr></thead>
+        <thead><tr><th>账号</th><th>域</th><th>令牌到期</th><th>状态</th><th>积分</th><th></th></tr></thead>
         <tbody>
         ${(groups[r]||[]).map(a=>`<tr>
           <td>${esc(a.label||a.id)}<div class="muted small mono">${esc(a.id)}</div></td>
           <td class="mono">${esc(a.domain||"—")}</td>
           <td>${fmtTime(a.expiresAt)}</td>
           <td>${wbTag(a)} ${a.lastError?`<span class="muted small">${esc(a.lastError)}</span>`:""}</td>
+          <td>${wbCreditCell(a.id)}</td>
           <td style="text-align:right;white-space:nowrap">
             <button class="small" data-wb-models="${esc(a.id)}">目录</button>
             <button class="small" data-wb-refresh="${esc(a.id)}">刷新令牌</button>
             <button class="small" data-wb-reset="${esc(a.id)}">重置</button>
             <button class="danger small" data-wb-del="${esc(a.id)}">删除</button>
           </td>
-        </tr>`).join("") || '<tr><td colspan="5" class="muted">暂无账号</td></tr>'}
+        </tr>`).join("") || '<tr><td colspan="6" class="muted">暂无账号</td></tr>'}
         </tbody>
       </table>
     </div>`).join("");
@@ -460,7 +471,9 @@ function renderWB(){
 }
 async function loadWB(){
   try{ state.wb = await api("/admin/api/workbuddy/status"); renderWB(); }
-  catch(e){ $("wbMsg").className="err small"; $("wbMsg").textContent=e.message; }
+  catch(e){ $("wbMsg").className="err small"; $("wbMsg").textContent=e.message; return; }
+  try{ state.wbCredits = await api("/admin/api/workbuddy/credits"); renderWB(); }
+  catch(_){ state.wbCredits = null; renderWB(); }
 }
 function wbSay(cls,text){ $("wbMsg").className=cls+" small"; $("wbMsg").textContent=text; }
 async function wbImport(){
