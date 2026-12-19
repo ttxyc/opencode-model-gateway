@@ -5,6 +5,7 @@
 package workbuddy
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,6 +34,19 @@ const (
 	// headers. Bump it together with the User-Agent when upstream drifts.
 	ClientVersion = "2.177.1"
 	UserAgent     = "CLI/" + ClientVersion + " CodeBuddy/" + ClientVersion
+
+	// GlobalChatClientVersion is the WorkBuddy AI desktop app version in the
+	// international chat User-Agent. The UA gate keys on the shape, not the
+	// number, so this is a fallback rather than a currency claim.
+	GlobalChatClientVersion = "5.7.6"
+	// GlobalChatIdeName is the desktop product the international channel
+	// attributes the request to.
+	GlobalChatIdeName = "WorkBuddy"
+	// GlobalChatUserAgent is the desktop form the international UA gate
+	// accepts; the CN CLI form is refused with 11128.
+	GlobalChatUserAgent = "WorkBuddy/" + GlobalChatClientVersion + " " + GlobalChatIdeName + " AI/" + GlobalChatClientVersion
+	// GlobalDomain is the X-Domain fallback for international accounts.
+	GlobalDomain = "www.workbuddy.ai"
 )
 
 // Account is one WorkBuddy login session. Tokens never leave the gateway.
@@ -335,6 +349,31 @@ func accountID(userID, email, refreshToken string) string {
 	}
 	sum := sha256.Sum256([]byte(refreshToken))
 	return "token:" + hex.EncodeToString(sum[:8])
+}
+
+// stableID derives a stable UUID-shaped device id for one account and purpose
+// (machine/session), mirroring the official desktop client's headers so the
+// upstream sees one consistent device per account.
+func stableID(uid, purpose string) string {
+	sum := sha256.Sum256([]byte("wb2a:" + purpose + ":" + uid))
+	h := hex.EncodeToString(sum[:])
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// randomHex returns n random bytes as 2n lowercase hex characters, the shape
+// of the international gateway's request-tracking id family.
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return strings.Repeat("0", n*2)
+	}
+	return hex.EncodeToString(b)
+}
+
+// randomUUID returns a hyphenated UUID-shaped random id (X-Conversation-ID).
+func randomUUID() string {
+	h := randomHex(16)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 // Upsert inserts or replaces an account by ID and marks it healthy.

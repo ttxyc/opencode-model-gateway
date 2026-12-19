@@ -84,8 +84,9 @@ func addAccountHeaders(h map[string]string, a Account) {
 	}
 }
 
-// ChatHeaders returns the identity headers for a WorkBuddy chat request.
-func ChatHeaders(a Account, token string) map[string]string {
+// cliChatHeaders is the CodeBuddy CLI identity. The CN deployment accepts it
+// for chat, and both regions accept it for the /v3/config model catalog.
+func cliChatHeaders(a Account, token string) map[string]string {
 	h := map[string]string{
 		"accept":        "text/event-stream",
 		"content-type":  "application/json",
@@ -97,6 +98,65 @@ func ChatHeaders(a Account, token string) map[string]string {
 		"x-ide-version": ClientVersion,
 	}
 	addAccountHeaders(h, a)
+	return h
+}
+
+// ChatHeaders returns the identity headers for a WorkBuddy chat request.
+// The regions must not share one identity: the international deployment's UA
+// gate accepts only the WorkBuddy AI desktop shape and refuses the CodeBuddy
+// CLI shape with 11128 / "Illegal API invocation from an unapproved channel".
+func ChatHeaders(a Account, token string) map[string]string {
+	if a.Region == RegionGlobal {
+		return globalChatHeaders(a, token)
+	}
+	return cliChatHeaders(a, token)
+}
+
+// globalChatHeaders mirrors the WorkBuddy AI desktop client's chat identity
+// (measured against the live gateway by dsh-workbuddy-connect, 2026-10-20):
+// desktop User-Agent, WorkBuddy IDE attribution, fixed personal-account
+// headers, and stable per-account device ids. The enterprise headers are
+// deliberately absent even when the account has one; the international
+// gateway refuses that combination as an illegal request.
+func globalChatHeaders(a Account, token string) map[string]string {
+	domain := a.Domain
+	if domain == "" {
+		domain = GlobalDomain
+	}
+	messageID := randomHex(16)
+	requestID := randomHex(16)
+	h := map[string]string{
+		"accept":                    "application/json, text/event-stream",
+		"accept-language":           "en-US",
+		"content-type":              "application/json",
+		"origin":                    "https://" + domain,
+		"referer":                   "https://" + domain + "/",
+		"authorization":             "Bearer " + token,
+		"user-agent":                GlobalChatUserAgent,
+		"x-product":                 "SaaS",
+		"x-codebuddy-request":       "1",
+		"x-requested-with":          "XMLHttpRequest",
+		"x-ide-type":                GlobalChatIdeName,
+		"x-ide-name":                GlobalChatIdeName,
+		"x-ide-version":             GlobalChatClientVersion,
+		"x-agent-intent":            "craft",
+		"x-agent-purpose":           "conversation",
+		"x-agent-type":              "main",
+		"x-no-enterprise-id":        "1",
+		"x-domain":                  domain,
+		"x-conversation-message-id": messageID,
+		"x-request-id":              messageID,
+		"x-conversation-request-id": requestID,
+		"x-root-request-id":         requestID,
+		"x-conversation-id":         randomUUID(),
+	}
+	if a.UserID != "" {
+		h["x-user-id"] = a.UserID
+		h["x-machine-id"] = stableID(a.UserID, "machine")
+		h["x-session-id"] = stableID(a.UserID, "session")
+	} else {
+		h["x-no-user-id"] = "1"
+	}
 	return h
 }
 
@@ -503,7 +563,7 @@ func (m *Manager) FetchModels(ctx context.Context, id string) ([]ModelInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	h := ChatHeaders(acc, token)
+	h := cliChatHeaders(acc, token)
 	h["accept"] = "application/json"
 	delete(h, "content-type")
 	u := m.chatBase(acc.Region, acc.Domain) + "/v3/config"
