@@ -26,6 +26,7 @@ import (
 
 	"github.com/ttxyc/opencode-model-gateway/internal/config"
 	"github.com/ttxyc/opencode-model-gateway/internal/logx"
+	"github.com/ttxyc/opencode-model-gateway/internal/loomy"
 	"github.com/ttxyc/opencode-model-gateway/internal/modelscope"
 	"github.com/ttxyc/opencode-model-gateway/internal/proxy"
 	"github.com/ttxyc/opencode-model-gateway/internal/router"
@@ -101,8 +102,9 @@ type Server struct {
 	transport *http.Transport
 	proxy     *proxy.Manager
 
-	wb *workbuddy.Manager
-	ms *modelscope.Manager
+	wb    *workbuddy.Manager
+	loomy *loomy.Manager
+	ms    *modelscope.Manager
 
 	modelsMu       sync.RWMutex
 	catalogWriteMu sync.Mutex
@@ -139,6 +141,8 @@ func New(cfg *config.Config, r *router.Router, log *logx.Logger, opts Options) *
 	stateFile := filepath.Join(filepath.Dir(cfg.Paths.State), "workbuddy.json")
 	s.wb = workbuddy.NewManager(stateFile, log)
 	s.wb.SetProxy(s.workBuddyProxyFunc())
+	s.loomy = loomy.NewManager(filepath.Join(filepath.Dir(cfg.Paths.State), "loomy.json"), log)
+	s.loomy.SetProxy(s.loomyProxyFunc())
 	s.ms = modelscope.NewManager(filepath.Dir(cfg.Paths.State), cfg.Paths.Logs)
 	s.setupModelScopeLogin()
 	if s.adminTok == "" {
@@ -171,6 +175,16 @@ func (s *Server) workBuddyProxyFunc() func(*http.Request) (*url.URL, error) {
 			return s.proxy.URLObject(), nil
 		}
 		return nil, nil
+	}
+}
+
+// loomyProxyFunc 让 Loomy 请求按 provider 代理开关走（默认直连）。
+func (s *Server) loomyProxyFunc() func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if s.proxy == nil || !s.proxy.Enabled(loomy.Kind) {
+			return nil, nil
+		}
+		return s.proxy.URLObject(), nil
 	}
 }
 
@@ -308,6 +322,9 @@ func (s *Server) handleProvider(w http.ResponseWriter, r *http.Request, requestI
 	}
 	if r.Method == http.MethodGet && sub == "/credits" {
 		provider := s.cfg.Providers[providerID]
+		if provider != nil && loomy.IsKind(provider.Kind) {
+			return s.handleLoomyCredits(w, r, requestID, providerID)
+		}
 		if provider == nil || !workbuddy.IsKind(provider.Kind) {
 			writeError(w, http.StatusNotFound, "该 provider 不支持 credits", "invalid_request_error", "not_found", requestID)
 			return http.StatusNotFound
@@ -474,6 +491,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, requestID, p
 	payload["model"], _ = json.Marshal(upstreamModel)
 	body, _ = json.Marshal(payload)
 	provider := s.cfg.Providers[pid]
+	if loomy.IsKind(provider.Kind) {
+		return s.handleLoomyChat(w, r, requestID, pid, provider, upstreamModel, body, r.URL.RawQuery)
+	}
 	if workbuddy.IsKind(provider.Kind) {
 		return s.handleWorkBuddyChat(w, r, requestID, pid, provider, upstreamModel, body, r.URL.RawQuery)
 	}
@@ -761,6 +781,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, requestID, 
 	}
 	if strings.HasPrefix(path, "/admin/api/workbuddy/") {
 		return s.handleAdminWorkBuddy(w, r, requestID, path)
+	}
+	if strings.HasPrefix(path, "/admin/api/loomy/") {
+		return s.handleAdminLoomy(w, r, requestID, path)
 	}
 	switch path {
 	case "/admin/api/status":

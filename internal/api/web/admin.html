@@ -138,6 +138,54 @@ th{color:var(--muted);font-weight:500}
       <div id="wbRegions" style="margin-top:10px"></div>
     </div>
 
+    <div class="card" id="loomyCard">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div style="font-weight:600">Loomy 账号池</div>
+          <div class="muted small">讯飞 Loomy / 星火订阅（短信验证码 / 密码 / session 导入 / 本机客户端导入）；独立账号池与 14 天登录态；不依赖 WorkBuddy 客户端</div>
+        </div>
+        <div class="row">
+          <button id="loomyImportWbBtn">从 WorkBuddy 导入</button>
+          <button id="loomyImportClientBtn">从本机客户端导入</button>
+          <button id="loomySessionBtn">导入 session</button>
+          <button id="loomyLoginBtn">登录</button>
+        </div>
+      </div>
+      <div id="loomyMsg" class="small" style="margin-top:8px"></div>
+      <div id="loomyModels" class="small" style="margin-top:8px"></div>
+      <div id="loomyRegions" style="margin-top:10px"></div>
+      <div id="loomyLoginBox" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+        <div class="row">
+          <button class="small primary" data-loomy-tab="sms">短信验证码</button>
+          <button class="small" data-loomy-tab="password">密码登录</button>
+          <button class="small" data-loomy-tab="session">Session</button>
+        </div>
+        <div id="loomyPaneSms" style="margin-top:8px">
+          <div class="row">
+            <input id="loomyPhone" placeholder="11 位手机号" style="width:170px">
+            <button class="small" id="loomySendCode">发送验证码</button>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <input id="loomyCode" placeholder="6 位验证码" style="width:170px">
+            <button class="small primary" id="loomyVerify">完成登录</button>
+          </div>
+        </div>
+        <div id="loomyPanePassword" class="hidden" style="margin-top:8px">
+          <div class="row">
+            <input id="loomyLoginID" placeholder="登录账号（手机号）" style="width:170px">
+            <input id="loomyPassword" type="password" placeholder="密码" style="width:170px">
+            <button class="small primary" id="loomyPwdLogin">登录</button>
+          </div>
+        </div>
+        <div id="loomyPaneSession" class="hidden" style="margin-top:8px">
+          <div class="row">
+            <input id="loomySession" placeholder="粘贴 Loomy session" style="flex:1;min-width:260px">
+            <button class="small primary" id="loomyImportSession">导入</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div id="providers"></div>
 
     <div class="card" id="catalogCard">
@@ -182,7 +230,7 @@ th{color:var(--muted);font-weight:500}
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-const state = { token: localStorage.getItem("gw_admin_token") || "", data: null, update: null, wb: null, wbCredits: null, catalog: null, catalogShow: {}, proxyURL: "", showKeys: true, wbPoll: null, updatePoll: null, updateRestartChecks: 0 };
+const state = { token: localStorage.getItem("gw_admin_token") || "", data: null, update: null, wb: null, wbCredits: null, loomy: null, loomyCredits: null, catalog: null, catalogShow: {}, proxyURL: "", showKeys: true, wbPoll: null, updatePoll: null, updateRestartChecks: 0 };
 
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function cleanErr(s){return String(s??"").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"·").slice(0,240);}
@@ -212,7 +260,7 @@ function render(){
   const d = state.data;
   $("sub").textContent = `本地网关 · v${d.version} · 请求 ${d.counters?.chatRequests||0}`;
   $("summary").innerHTML = `服务正常 · v${esc(d.version)} · 活动请求 ${d.counters?.active||0} · 累计请求 ${d.counters?.chatRequests||0}`;
-  const generic = (d.providers||[]).filter(p=>!String(p.id).startsWith("workbuddy"));
+  const generic = (d.providers||[]).filter(p=>!String(p.id).startsWith("workbuddy")&&p.id!=="loomy");
   $("providers").innerHTML = generic.map(p=>`
     <div class="card">
       <div class="row" style="justify-content:space-between">
@@ -535,10 +583,137 @@ async function wbModels(id){
   }catch(e){ wbSay("err",e.message); }
 }
 
+function loomyTag(a){
+  if(a.status==="invalid") return '<span class="tag bad">需重登</span>';
+  if(a.status==="exhausted") return '<span class="tag warn">积分不足/冷却</span>';
+  return '<span class="tag ok">可用</span>';
+}
+function loomyCreditCell(id){
+  const list = (state.loomyCredits && state.loomyCredits.accounts) || [];
+  const c = list.find(x => x.id === id);
+  if(!c) return '<span class="muted">—</span>';
+  if(c.error) return `<span class="tag warn" title="${esc(cleanErr(c.error))}">查询失败</span>`;
+  if(c.credits === null || c.credits === undefined) return '<span class="muted">—</span>';
+  const parts = [];
+  if(c.balance !== undefined && c.balance !== null) parts.push("永久 " + fmtBalance(c.balance));
+  if(c.dailyBalance !== undefined && c.dailyBalance !== null) parts.push("每日 " + fmtBalance(c.dailyBalance));
+  return `<span title="${esc(parts.join(" · "))}">${fmtBalance(c.credits)}</span>`;
+}
+function renderLoomy(){
+  const d = state.loomy; if(!d) return;
+  const accounts = d.accounts || [];
+  $("loomyRegions").innerHTML = `
+    <table>
+      <thead><tr><th>账号</th><th>来源</th><th>登录到期</th><th>状态</th><th>积分</th><th></th></tr></thead>
+      <tbody>
+      ${accounts.map(a=>`<tr>
+        <td>${esc(a.label||a.id)}<div class="muted small mono">${esc(a.id)}</div></td>
+        <td class="mono">${esc(a.source||"—")}</td>
+        <td>${a.expiresAt?fmtTime(new Date(a.expiresAt*1000)):"—"}</td>
+        <td>${loomyTag(a)} ${a.lastError?`<span class="muted small">${esc(a.lastError)}</span>`:""}</td>
+        <td>${loomyCreditCell(a.id)}</td>
+        <td style="text-align:right;white-space:nowrap">
+          <button class="small" data-loomy-models="${esc(a.id)}">目录</button>
+          <button class="small" data-loomy-reset="${esc(a.id)}">重置</button>
+          <button class="danger small" data-loomy-del="${esc(a.id)}">删除</button>
+        </td>
+      </tr>`).join("") || '<tr><td colspan="6" class="muted">暂无账号</td></tr>'}
+      </tbody>
+    </table>`;
+  document.querySelectorAll("[data-loomy-models]").forEach(b=>b.onclick=()=>loomyModels(b.dataset.loomyModels));
+  document.querySelectorAll("[data-loomy-reset]").forEach(b=>b.onclick=()=>loomyReset(b.dataset.loomyReset));
+  document.querySelectorAll("[data-loomy-del]").forEach(b=>b.onclick=()=>loomyRemove(b.dataset.loomyDel));
+}
+async function loadLoomy(){
+  try{ state.loomy = await api("/admin/api/loomy/status"); renderLoomy(); }
+  catch(e){ $("loomyMsg").className="err small"; $("loomyMsg").textContent=e.message; return; }
+  try{ state.loomyCredits = await api("/admin/api/loomy/credits"); renderLoomy(); }
+  catch(_){ state.loomyCredits = null; renderLoomy(); }
+}
+function loomySay(cls,text){ $("loomyMsg").className=cls+" small"; $("loomyMsg").textContent=text; }
+async function loomyImportWorkBuddy(){
+  $("loomyImportWbBtn").disabled=true; loomySay("muted","读取 WorkBuddy Loomy 登录态…");
+  try{
+    const r=await api("/admin/api/loomy/import-workbuddy",{method:"POST",body:"{}"});
+    const x=r.result||{};
+    loomySay("ok",`导入完成：新增 ${x.imported||0}，跳过 ${x.skipped||0}` + ((x.errors||[]).length?`\n${x.errors.join("\n")}`:""));
+    await loadLoomy();
+  }catch(e){ loomySay("err",e.message); }
+  finally{ $("loomyImportWbBtn").disabled=false; }
+}
+async function loomyImportClient(){
+  $("loomyImportClientBtn").disabled=true; loomySay("muted","扫描本机 Loomy 客户端登录态…");
+  try{
+    const r=await api("/admin/api/loomy/import-client",{method:"POST",body:"{}"});
+    const x=r.result||{};
+    loomySay("ok",`导入完成：新增 ${x.imported||0}，跳过 ${x.skipped||0}` + ((x.errors||[]).length?`\n${x.errors.join("\n")}`:""));
+    await loadLoomy();
+  }catch(e){ loomySay("err",e.message); }
+  finally{ $("loomyImportClientBtn").disabled=false; }
+}
+async function loomySendCode(){
+  $("loomySendCode").disabled=true; loomySay("muted","发送验证码中…");
+  try{
+    const r=await api("/admin/api/loomy/sms/send",{method:"POST",body:JSON.stringify({phone:$("loomyPhone").value})});
+    loomySay("ok",`验证码已发送到 ${r.mask||""}（msgid: ${r.msgid||""}）`);
+  }catch(e){ loomySay("err",e.message); }
+  finally{ $("loomySendCode").disabled=false; }
+}
+async function loomyVerify(){
+  $("loomyVerify").disabled=true; loomySay("muted","验证中…");
+  try{
+    await api("/admin/api/loomy/sms/verify",{method:"POST",body:JSON.stringify({phone:$("loomyPhone").value,code:$("loomyCode").value})});
+    loomySay("ok","登录成功");
+    $("loomyLoginBox").classList.add("hidden");
+    await loadLoomy();
+  }catch(e){ loomySay("err",e.message); }
+  finally{ $("loomyVerify").disabled=false; }
+}
+async function loomyPwdLogin(){
+  $("loomyPwdLogin").disabled=true; loomySay("muted","登录中…");
+  try{
+    await api("/admin/api/loomy/password",{method:"POST",body:JSON.stringify({loginid:$("loomyLoginID").value,password:$("loomyPassword").value})});
+    loomySay("ok","登录成功");
+    $("loomyLoginBox").classList.add("hidden");
+    await loadLoomy();
+  }catch(e){ loomySay("err",e.message); }
+  finally{ $("loomyPwdLogin").disabled=false; }
+}
+async function loomyImportSession(){
+  $("loomyImportSession").disabled=true; loomySay("muted","校验并保存 session…");
+  try{
+    await api("/admin/api/loomy/import-session",{method:"POST",body:JSON.stringify({session:$("loomySession").value})});
+    loomySay("ok","session 校验通过并已保存");
+    $("loomySession").value="";
+    $("loomyLoginBox").classList.add("hidden");
+    await loadLoomy();
+  }catch(e){ loomySay("err",e.message); }
+  finally{ $("loomyImportSession").disabled=false; }
+}
+async function loomyRemove(id){
+  if(!confirm("删除这个 Loomy 账号？")) return;
+  try{ const r=await api("/admin/api/loomy/remove",{method:"POST",body:JSON.stringify({id})}); state.loomy={...(state.loomy||{}),accounts:r.accounts}; renderLoomy(); }
+  catch(e){ loomySay("err",e.message); }
+}
+async function loomyReset(id){
+  try{ const r=await api("/admin/api/loomy/reset",{method:"POST",body:JSON.stringify({id})}); state.loomy={...(state.loomy||{}),accounts:r.accounts}; renderLoomy(); loomySay("ok","账号状态已重置"); }
+  catch(e){ loomySay("err",e.message); }
+}
+async function loomyModels(id){
+  loomySay("muted","读取模型目录中…");
+  try{
+    const r=await api("/admin/api/loomy/models?id="+encodeURIComponent(id));
+    const rows=(r.models||[]).map(m=>`<div class="mono">${esc(m.id)} · ${esc(m.name||"")} · ${esc(m.type||"chat")} · ctx ${m.contextLength||"—"} / out ${m.maxOutputTokens||"—"}${(m.reasoningEfforts||[]).length?" · 档位 "+esc((m.reasoningEfforts||[]).join(",")):""}${(m.inputModalities||[]).includes("image")?" · img":""}</div>`).join("");
+    $("loomyModels").innerHTML=`<div style="font-weight:600;margin-bottom:4px">在线模型目录（仅展示）</div>`+(rows||'<span class="muted">没有返回模型</span>');
+    loomySay("ok","模型目录已更新");
+  }catch(e){ loomySay("err",e.message); }
+}
+
 async function load(){
   const d = await api("/admin/api/status");
   state.data = d; $("tokenBox").classList.add("hidden"); $("main").classList.remove("hidden"); render();
   await loadWB();
+  await loadLoomy();
   await loadCatalog();
   await loadUpdateProgress();
 }
@@ -729,6 +904,19 @@ $("applyUpdateBtn").onclick=applyUpdate;
 $("wbImportBtn").onclick=wbImport;
 $("wbLoginCnBtn").onclick=()=>wbLogin("cn");
 $("wbLoginGlobalBtn").onclick=()=>wbLogin("global");
+$("loomyImportWbBtn").onclick=loomyImportWorkBuddy;
+$("loomyImportClientBtn").onclick=loomyImportClient;
+$("loomyLoginBtn").onclick=()=>$("loomyLoginBox").classList.toggle("hidden");
+function showLoomyTab(tab){
+  $("loomyLoginBox").classList.remove("hidden");
+  ["sms","password","session"].forEach(t=>$("loomyPane"+t[0].toUpperCase()+t.slice(1)).classList.toggle("hidden",t!==tab));
+}
+$("loomySessionBtn").onclick=()=>showLoomyTab("session");
+$("loomySendCode").onclick=loomySendCode;
+$("loomyVerify").onclick=loomyVerify;
+$("loomyPwdLogin").onclick=loomyPwdLogin;
+$("loomyImportSession").onclick=loomyImportSession;
+document.querySelectorAll("[data-loomy-tab]").forEach(b=>b.onclick=()=>showLoomyTab(b.dataset.loomyTab));
 
 load().catch(e=>{ $("tokenBox").classList.remove("hidden"); $("loginErr").textContent=e.message; });
 </script>

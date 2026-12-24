@@ -44,6 +44,12 @@
       "label": "DeepSeek",
       "baseURL": "https://api.deepseek.com/v1",
       "models": ["deepseek-v4-pro", "deepseek-flash"]
+    },
+    "loomy": {
+      "label": "Loomy 讯飞",
+      "baseURL": "https://loomyad.xunfei.cn/api/v1",
+      "kind": "loomy",
+      "models": ["spark-x2.6", "deepseek-v4.1-flash-1214", "Hy4-Flash", "GLM-5.3-Flash", "qwen3.8-flash", "auto"]
     }
   },
   "aliases": {

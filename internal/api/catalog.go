@@ -17,6 +17,7 @@ import (
 
 	"github.com/ttxyc/opencode-model-gateway/internal/config"
 	"github.com/ttxyc/opencode-model-gateway/internal/logx"
+	"github.com/ttxyc/opencode-model-gateway/internal/loomy"
 	"github.com/ttxyc/opencode-model-gateway/internal/workbuddy"
 )
 
@@ -354,6 +355,27 @@ func (s *Server) buildCatalogProvider(ctx context.Context, p providerSnapshot, i
 }
 
 func (s *Server) fetchProviderModels(ctx context.Context, p providerSnapshot) (map[string]detectedMeta, error) {
+	if loomy.IsKind(p.Kind) {
+		if s.loomy == nil {
+			return nil, errors.New("Loomy 管理器未初始化")
+		}
+		accounts := s.loomy.Accounts()
+		if len(accounts) == 0 {
+			return nil, errors.New("尚未登录 Loomy 账号")
+		}
+		infos, err := s.loomy.FetchModels(ctx, accounts[0].Session, true)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]detectedMeta{}
+		for _, m := range infos {
+			if !loomy.IsChatModel(m) {
+				continue
+			}
+			out[m.ID] = detectLoomyModel(m)
+		}
+		return out, nil
+	}
 	if workbuddy.IsKind(p.Kind) {
 		if s.wb == nil {
 			return nil, errors.New("WorkBuddy 管理器未初始化")
@@ -636,7 +658,7 @@ func sanitizeSource(s string) string {
 		return ""
 	}
 	switch s {
-	case "upstream", "workbuddy", "manual", "detected":
+	case "upstream", "workbuddy", "loomy", "manual", "detected":
 		return s
 	}
 	if strings.HasPrefix(s, "models.dev:") {
@@ -795,6 +817,52 @@ func mergeDetected(dst *detectedMeta, src detectedMeta) {
 			dst.Meta.ReasoningParam = src.Meta.ReasoningParam
 		}
 	}
+}
+
+// detectLoomyModel 把上游 /models 的 Loomy 模型描述转成目录元数据。
+// 推理档位来自 reasoning_efforts，参数为 reasoning_effort；图片支持看 input_modalities/vision。
+func detectLoomyModel(m loomy.ModelInfo) detectedMeta {
+	det := detectedMeta{
+		Name:   m.Name,
+		Fields: map[string]bool{},
+		Meta:   config.ModelMeta{Sources: map[string]string{}},
+	}
+	if m.ContextLength > 0 {
+		det.Meta.Context = m.ContextLength
+		det.Meta.Sources["context"] = "loomy"
+		det.Fields["context"] = true
+	}
+	if m.MaxOutputTokens > 0 {
+		det.Meta.MaxOutput = m.MaxOutputTokens
+		det.Meta.Sources["maxOutput"] = "loomy"
+		det.Fields["maxOutput"] = true
+	}
+	image := containsFold(m.InputModalities, "image")
+	if len(m.InputModalities) > 0 {
+		det.Meta.Image = image
+		det.Meta.Sources["image"] = "loomy"
+		det.Fields["image"] = true
+	} else if v, ok := m.Capabilities["vision"].(bool); ok {
+		det.Meta.Image = v
+		det.Meta.Sources["image"] = "loomy"
+		det.Fields["image"] = true
+	}
+	// Loomy 的 /models 总是带 capabilities；没有 reasoning 键就视为不支持推理，
+	// 避免被 models.dev 同名模型误标成支持推理。
+	reasoning, _ := m.Capabilities["reasoning"].(bool)
+	if len(m.ReasoningEfforts) > 0 {
+		reasoning = true
+	}
+	det.Meta.Reasoning = reasoning
+	det.Meta.Sources["reasoning"] = "loomy"
+	det.Fields["reasoning"] = true
+	if reasoning {
+		if levels := normalizeStringList(m.ReasoningEfforts); len(levels) > 0 {
+			det.Meta.ReasoningLevels = levels
+			det.Meta.ReasoningParam = "reasoning_effort"
+		}
+	}
+	return det
 }
 
 func detectWorkBuddyModel(m workbuddy.ModelInfo) detectedMeta {
