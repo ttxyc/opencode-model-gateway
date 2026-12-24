@@ -637,6 +637,16 @@ func mergeManualMeta(existing, incoming *config.ModelMeta) *config.ModelMeta {
 	} else {
 		apply("image", false, incoming.Sources["image"], func() { out.Image = incoming.Image })
 	}
+	// 计费/套餐字段不是手工编辑列，由前端透传 old 值：仅在缺失时补齐，不覆盖自动刷新出的 workbuddy 最新值。
+	if out.Credits == "" && out.FreeTier == "" && (incoming.Credits != "" || incoming.FreeTier != "") {
+		applyBillingMeta(out, *incoming)
+		src := sanitizeSource(incoming.Sources["billing"])
+		if src == "" {
+			src = "workbuddy"
+		}
+		out.Sources["billing"] = src
+		changed = true
+	}
 	levels := normalizeStringList(incoming.ReasoningLevels)
 	param := strings.TrimSpace(incoming.ReasoningParam)
 	reasonChanged := strings.Join(levels, ",") != strings.Join(out.ReasoningLevels, ",") || param != out.ReasoningParam
@@ -747,6 +757,20 @@ func mergeDetectedMeta(base *config.ModelMeta, det detectedMeta, overwrite bool)
 			}
 		}
 	}
+	// 计费与套餐（限免截止时间、Pro 专享名单）时效性强，每次检查上游都刷新（工作态来源为 workbuddy）；
+	// 非 WorkBuddy 平台不携带 billing 字段（det.Fields["billing"] 为 false），不受影响。
+	if det.Fields["billing"] && det.Meta.Sources["billing"] == "workbuddy" {
+		if out.Credits != det.Meta.Credits || out.FreeTier != det.Meta.FreeTier ||
+			out.CreditsNote != det.Meta.CreditsNote || out.PaidLineID != det.Meta.PaidLineID ||
+			out.PaidLineCredits != det.Meta.PaidLineCredits || out.PaidLine != det.Meta.PaidLine ||
+			out.Sources["billing"] != "workbuddy" {
+			applyBillingMeta(out, det.Meta)
+			out.Sources["billing"] = "workbuddy"
+			changed = true
+		}
+	} else {
+		apply("billing", det.Fields["billing"], func() { applyBillingMeta(out, det.Meta) })
+	}
 	if changed {
 		out.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -769,8 +793,20 @@ func metaFieldKnown(m *config.ModelMeta, field string) bool {
 		return m.Reasoning
 	case "image":
 		return m.Image
+	case "billing":
+		return m.Credits != "" || m.FreeTier != ""
 	}
 	return false
+}
+
+// applyBillingMeta 把 WorkBuddy 计费与套餐字段整体拷贝到目标 ModelMeta。
+func applyBillingMeta(dst *config.ModelMeta, src config.ModelMeta) {
+	dst.Credits = src.Credits
+	dst.FreeTier = src.FreeTier
+	dst.CreditsNote = src.CreditsNote
+	dst.PaidLineID = src.PaidLineID
+	dst.PaidLineCredits = src.PaidLineCredits
+	dst.PaidLine = src.PaidLine
 }
 
 func mergeDetected(dst *detectedMeta, src detectedMeta) {
@@ -800,6 +836,8 @@ func mergeDetected(dst *detectedMeta, src detectedMeta) {
 			dst.Meta.ReasoningParam = src.Meta.ReasoningParam
 		case "image":
 			dst.Meta.Image = src.Meta.Image
+		case "billing":
+			applyBillingMeta(&dst.Meta, src.Meta)
 		}
 	}
 	// Both sources may know "reasoning: true", but only one may carry the
@@ -910,6 +948,17 @@ func detectWorkBuddyModel(m workbuddy.ModelInfo) detectedMeta {
 		}
 		det.Meta.Sources["reasoning"] = "workbuddy"
 		det.Fields["reasoning"] = true
+	}
+	// 消耗倍率与免费套餐可用性：仅在 WorkBuddy 返回非空倍率或已知套餐档位时写入
+	if strings.TrimSpace(m.Credits) != "" || m.FreeTier != "" {
+		det.Meta.Credits = strings.TrimSpace(m.Credits)
+		det.Meta.FreeTier = strings.TrimSpace(m.FreeTier)
+		det.Meta.CreditsNote = strings.TrimSpace(m.CreditsNote)
+		det.Meta.PaidLineID = strings.TrimSpace(m.PaidLineID)
+		det.Meta.PaidLineCredits = strings.TrimSpace(m.PaidLineCredits)
+		det.Meta.PaidLine = m.PaidLine
+		det.Meta.Sources["billing"] = "workbuddy"
+		det.Fields["billing"] = true
 	}
 	return det
 }
@@ -1505,6 +1554,26 @@ func modelJSON(id, provider string, meta *config.ModelMeta, aliasOf string) map[
 		item["reasoning_param"] = param
 		if len(meta.ReasoningLevels) > 0 {
 			item["reasoning_levels"] = append([]string(nil), meta.ReasoningLevels...)
+		}
+	}
+	if meta.Sources["billing"] != "" || meta.Credits != "" || meta.FreeTier != "" {
+		if meta.Credits != "" {
+			item["credits"] = meta.Credits
+		}
+		if meta.FreeTier != "" {
+			item["free_tier"] = meta.FreeTier
+		}
+		if meta.CreditsNote != "" {
+			item["credits_note"] = meta.CreditsNote
+		}
+		if meta.PaidLineID != "" {
+			item["paid_line_id"] = meta.PaidLineID
+		}
+		if meta.PaidLineCredits != "" {
+			item["paid_line_credits"] = meta.PaidLineCredits
+		}
+		if meta.PaidLine {
+			item["paid_line"] = true
 		}
 	}
 	if len(meta.Sources) > 0 || meta.UpdatedAt != "" {

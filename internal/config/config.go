@@ -30,12 +30,19 @@ type Provider struct {
 // or image input. Sources records where each field came from (upstream,
 // models.dev or manual); a false bool is only meaningful when its source is set.
 type ModelMeta struct {
-	Context         int64             `json:"context,omitempty"`
-	MaxOutput       int64             `json:"maxOutput,omitempty"`
-	Reasoning       bool              `json:"reasoning,omitempty"`
-	ReasoningLevels []string          `json:"reasoningLevels,omitempty"`
-	ReasoningParam  string            `json:"reasoningParam,omitempty"`
-	Image           bool              `json:"image,omitempty"`
+	Context         int64    `json:"context,omitempty"`
+	MaxOutput       int64    `json:"maxOutput,omitempty"`
+	Reasoning       bool     `json:"reasoning,omitempty"`
+	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
+	ReasoningParam  string   `json:"reasoningParam,omitempty"`
+	Image           bool     `json:"image,omitempty"`
+	// WorkBuddy 计费与套餐信息（来源统一记在 Sources["billing"]，每次检查上游自动刷新）：
+	Credits         string            `json:"credits,omitempty"`         //上游标称消耗倍率，如 "x0.10"
+	FreeTier        string            `json:"freeTier,omitempty"`        //免费套餐可用性：pro-only / free-line / free-now / free / paid
+	CreditsNote     string            `json:"creditsNote,omitempty"`     //倍率补充说明，如限免截止时间
+	PaidLineID      string            `json:"paidLineId,omitempty"`      //对应的付费切换线模型 ID（免费线超量/到期后切到它计费）
+	PaidLineCredits string            `json:"paidLineCredits,omitempty"` //对应付费切换线的消耗倍率
+	PaidLine        bool              `json:"paidLine,omitempty"`        //本身是否为付费切换线（对应免费线的 paidId）
 	Sources         map[string]string `json:"sources,omitempty"`
 	UpdatedAt       string            `json:"updatedAt,omitempty"`
 }

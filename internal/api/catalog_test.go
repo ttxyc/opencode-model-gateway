@@ -442,3 +442,41 @@ func toStrings(v any) []string {
 	}
 	return out
 }
+
+// TestWorkBuddyBillingMetaDetectAndRefresh 验证 billing 字段被检测、保存时不丢失、检查时自动刷新最新限免状态。
+func TestWorkBuddyBillingMetaDetectAndRefresh(t *testing.T) {
+	det := detectWorkBuddyModel(workbuddy.ModelInfo{
+		ID: "kimi-k3.2-flash", Name: "Kimi-K3.2-Flash", ContextWindow: 1000000, MaxTokens: 128000,
+		Credits: "x0.00", FreeTier: "free-line", CreditsNote: "限免至 12-26 20:00",
+		PaidLineID: "kimi-k3.2-flash-paid", PaidLineCredits: "x0.10",
+	})
+	if !det.Fields["billing"] || det.Meta.Sources["billing"] != "workbuddy" || det.Meta.PaidLineCredits != "x0.10" {
+		t.Fatalf("detect billing failed: %+v", det)
+	}
+
+	// overwrite=false 时 billing 仍应自动刷新为最新探测值（防止限免到期卡在旧状态）
+	base := &config.ModelMeta{
+		Context: 1000000, Credits: "x0.00", FreeTier: "free-now", CreditsNote: "旧活动",
+		Sources: map[string]string{"context": "workbuddy", "billing": "manual"},
+	}
+	merged := mergeDetectedMeta(base, det, false)
+	if merged.FreeTier != "free-line" || merged.PaidLineCredits != "x0.10" || merged.Sources["billing"] != "workbuddy" {
+		t.Fatalf("merge billing should refresh: %+v", merged)
+	}
+	// context 等基础字段在 overwrite=false 下保持原有
+	if merged.Context != 1000000 || merged.Sources["context"] != "workbuddy" {
+		t.Fatalf("context must not be overwritten: %+v", merged)
+	}
+
+	// 模拟前端 apply 保存：incoming 带回从 state.catalog 透传的 billing 字段
+	saved := mergeManualMeta(merged, merged.Clone())
+	if saved.Credits != "x0.00" || saved.FreeTier != "free-line" || saved.PaidLineID != "kimi-k3.2-flash-paid" {
+		t.Fatalf("manual save lost billing fields: %+v", saved)
+	}
+
+	// /v1/models JSON 输出包含计费字段
+	j := modelJSON("kimi-k3.2-flash", "workbuddy-global", saved, "")
+	if j["credits"] != "x0.00" || j["free_tier"] != "free-line" || j["paid_line_credits"] != "x0.10" {
+		t.Fatalf("modelJSON missing billing fields: %+v", j)
+	}
+}

@@ -34,13 +34,18 @@ type LoginPollResult struct {
 }
 
 type ModelInfo struct {
-	ID             string `json:"id"`
-	Name           string `json:"name,omitempty"`
-	ContextWindow  int64  `json:"contextWindow,omitempty"`
-	MaxTokens      int64  `json:"maxTokens,omitempty"`
-	SupportsImages bool   `json:"supportsImages,omitempty"`
-	Credits        string `json:"credits,omitempty"`
-	Reasoning      any    `json:"reasoning,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	ContextWindow   int64  `json:"contextWindow,omitempty"`
+	MaxTokens       int64  `json:"maxTokens,omitempty"`
+	SupportsImages  bool   `json:"supportsImages,omitempty"`
+	Credits         string `json:"credits,omitempty"`         //上游标称消耗倍率
+	FreeTier        string `json:"freeTier,omitempty"`        //免费套餐可用性：pro-only / free-line / free-now / free / paid
+	CreditsNote     string `json:"creditsNote,omitempty"`     //倍率/限免说明
+	PaidLineID      string `json:"paidLineId,omitempty"`      //对应的付费切换线模型 ID
+	PaidLineCredits string `json:"paidLineCredits,omitempty"` //对应付费切换线倍率
+	PaidLine        bool   `json:"paidLine,omitempty"`        //是否付费切换线
+	Reasoning       any    `json:"reasoning,omitempty"`
 }
 
 func (m *Manager) baseHeaders() map[string]string {
@@ -554,6 +559,8 @@ func (m *Manager) RefreshNow(ctx context.Context, id string) (AccountView, error
 
 // FetchModels reads /v3/config for one account. It is display-only: the
 // gateway's /v1/models list still comes from gateway.json.
+// 注意：国际区必须带桌面端 User-Agent（globalChatHeaders），上游按 UA 分流模型目录——
+// CLI UA 只返回旧目录（缺 kimi-k3.2-flash / glm-5.4 / qwen4-max 等），返回码仍是 200/code:0。
 func (m *Manager) FetchModels(ctx context.Context, id string) ([]ModelInfo, error) {
 	acc, ok := m.Find(id)
 	if !ok {
@@ -563,9 +570,7 @@ func (m *Manager) FetchModels(ctx context.Context, id string) ([]ModelInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	h := cliChatHeaders(acc, token)
-	h["accept"] = "application/json"
-	delete(h, "content-type")
+	h := modelCatalogHeaders(acc, token)
 	u := m.chatBase(acc.Region, acc.Domain) + "/v3/config"
 	status, raw, err := m.doJSON(ctx, http.MethodGet, u, h, nil, 30*time.Second)
 	if err != nil {
@@ -603,6 +608,13 @@ func (m *Manager) FetchModels(ctx context.Context, id string) ([]ModelInfo, erro
 			Credits         string `json:"credits"`
 			Reasoning       any    `json:"reasoning"`
 		} `json:"models"`
+		ModelTiers            []modelTierRule      `json:"modelTiers"`
+		ModelPromotions       []modelPromotionRule `json:"modelPromotions"`
+		ProductFeaturesConfig struct {
+			ModelRateLimitCap struct {
+				Lines []paidLineRule `json:"lines"`
+			} `json:"ModelRateLimitCap"`
+		} `json:"productFeaturesConfig"`
 	}
 	if err := json.Unmarshal(env.Data, &doc); err != nil {
 		return nil, errors.New("模型目录格式无法解析")
@@ -619,9 +631,13 @@ func (m *Manager) FetchModels(ctx context.Context, id string) ([]ModelInfo, erro
 		}
 	}
 	byID := map[string]int{}
+	allCredits := map[string]string{}
 	for i, m := range doc.Models {
 		byID[m.ID] = i
+		allCredits[m.ID] = m.Credits
 	}
+	now := time.Now()
+	paidLines := doc.ProductFeaturesConfig.ModelRateLimitCap.Lines
 	out := make([]ModelInfo, 0, len(allowed))
 	for _, id := range allowed {
 		i, ok := byID[id]
@@ -633,10 +649,26 @@ func (m *Manager) FetchModels(ctx context.Context, id string) ([]ModelInfo, erro
 		if ctxWin == 0 {
 			ctxWin = raw.MaxAllowedSize
 		}
-		out = append(out, ModelInfo{
+		info := ModelInfo{
 			ID: id, Name: raw.Name, ContextWindow: ctxWin, MaxTokens: raw.MaxOutputTokens,
 			SupportsImages: raw.SupportsImages, Credits: raw.Credits, Reasoning: raw.Reasoning,
-		})
+		}
+		applyModelBillingInfo(&info, now, doc.ModelTiers, doc.ModelPromotions, paidLines, allCredits)
+		out = append(out, info)
 	}
 	return out, nil
+}
+
+// modelCatalogHeaders 按区域选择拉取 /v3/config 的请求头：
+// 国内区沿用 CLI 身份头；国际区必须用桌面端身份头（只把 UA 换成 GlobalChatUserAgent 也已实测足够）。
+func modelCatalogHeaders(acc Account, token string) map[string]string {
+	var h map[string]string
+	if acc.Region == RegionGlobal {
+		h = globalChatHeaders(acc, token)
+	} else {
+		h = cliChatHeaders(acc, token)
+	}
+	h["accept"] = "application/json"
+	delete(h, "content-type")
+	return h
 }
