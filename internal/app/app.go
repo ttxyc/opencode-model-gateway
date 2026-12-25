@@ -56,6 +56,7 @@ func Run(ctx context.Context, home string, opts Options) error {
 		log.Info("router_ready", map[string]any{"providers": r.Status()})
 	}()
 	go runModelScopeScheduler(ctx, server.ModelScopeManager(), log)
+	server.WarmWorkBuddy(ctx)
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port))
 	if err != nil {

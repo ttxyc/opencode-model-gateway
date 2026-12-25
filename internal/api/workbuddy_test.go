@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -333,5 +334,96 @@ func TestWorkBuddyAdminCreditsByAccount(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "wb-access") || strings.Contains(string(raw), "wb-refresh") {
 		t.Fatalf("credits response leaked tokens: %s", raw)
+	}
+}
+
+func TestWorkBuddyStickyHighestCreditSwitchOnError(t *testing.T) {
+	var mu sync.Mutex
+	chatByToken := map[string]int{}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if r.URL.Path == "/v2/billing/meter/get-user-resource" {
+			bal, ok := map[string]string{"tok-a": "900", "tok-b": "100"}[tok]
+			if !ok {
+				t.Errorf("unexpected billing token %q", tok)
+				bal = "0"
+			}
+			w.Header().Set("content-type", "application/json")
+			_, _ = io.WriteString(w, `{"data":{"Response":{"Data":{"Accounts":[{"CycleCapacityRemainPrecise":`+bal+`,"CycleCapacitySizePrecise":1000}]}}}}`)
+			return
+		}
+		if r.URL.Path != "/v2/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		mu.Lock()
+		chatByToken[tok]++
+		mu.Unlock()
+		if tok == "tok-a" {
+			w.Header().Set("content-type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"code":6004,"msg":"limit reached"}`)
+			return
+		}
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(up.Close)
+
+	dir := t.TempDir()
+	cfg := &config.Config{
+		ClientToken: "client-token-123456",
+		AdminToken:  "admin-token-123456",
+		Providers: map[string]*config.Provider{
+			workbuddy.KindCN: {
+				Label: "WorkBuddy 中国区", BaseURL: "https://copilot.tencent.com/v2",
+				Models: []string{"deepseek-v4.1-flash"}, Kind: workbuddy.KindCN,
+			},
+		},
+		Limits: config.Limits{
+			MaxBodyBytes: 1 << 20, MaxConcurrent: 8,
+			HeadersTimeoutMS: 5000, TotalTimeoutMS: 20000, MaxRetries: 2,
+		},
+		Log:   config.LogConfig{Dir: filepath.Join(dir, "logs"), MaxBytes: 1 << 20, MaxFiles: 2},
+		Paths: config.Paths{State: filepath.Join(dir, "state", "key-router.json")},
+	}
+	cfg.Normalize()
+	log, err := logx.New(cfg.Log.Dir, cfg.Log.MaxBytes, cfg.Log.MaxFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(cfg, router.New(cfg, log), log, Options{Version: "test", StartedAt: time.Now()})
+	s.wb.SetEndpoints(workbuddy.Endpoints{
+		CNPluginBase: up.URL + "/v2/plugin", CNChatBase: up.URL,
+		GlobalPluginBase: up.URL + "/v2/plugin", GlobalChatBase: up.URL,
+		GlobalCodeBuddyPluginBase: up.URL + "/v2/plugin", GlobalCodeBuddyChatBase: up.URL,
+		PlatformCN: "CLI", PlatformGlobal: "workbuddy",
+		CNBillingBase: up.URL, GlobalBillingBase: up.URL, GlobalCodeBuddyBillingBase: up.URL,
+	})
+	for _, acc := range []workbuddy.Account{
+		{ID: "user:a", Label: "a", Region: workbuddy.RegionCN, Domain: "www.codebuddy.cn",
+			UserID: "a", AccessToken: "tok-a", RefreshToken: "r-a", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
+		{ID: "user:b", Label: "b", Region: workbuddy.RegionCN, Domain: "www.codebuddy.cn",
+			UserID: "b", AccessToken: "tok-b", RefreshToken: "r-b", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
+	} {
+		if _, err := s.wb.Upsert(acc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+
+	body := `{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`
+	for i := 0; i < 2; i++ {
+		status, out, _ := do(t, "POST", ts.URL+"/p/workbuddy/v1/chat/completions", cfg.ClientToken, body)
+		if status != 200 {
+			t.Fatalf("request %d status = %d body = %s", i, status, out)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// 首请求：先打积分最高的 tok-a（429），切换 tok-b 成功；第二请求粘滞 tok-b。
+	if chatByToken["tok-a"] != 1 || chatByToken["tok-b"] != 2 {
+		t.Fatalf("chat calls = %+v, want tok-a=1 tok-b=2", chatByToken)
 	}
 }

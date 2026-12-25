@@ -207,6 +207,14 @@ func rid() string {
 
 func (s *Server) ModelScopeManager() *modelscope.Manager { return s.ms }
 
+// WarmWorkBuddy 后台预热 WorkBuddy 两区账号积分缓存，供“按积分最高”选号直接排序。
+func (s *Server) WarmWorkBuddy(ctx context.Context) {
+	if s.wb == nil {
+		return
+	}
+	go s.wb.WarmCredits(ctx)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	requestID := rid()
 	w.Header().Set("x-gateway-request-id", requestID)

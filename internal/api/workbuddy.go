@@ -74,6 +74,7 @@ func (s *Server) handleWorkBuddyChat(w http.ResponseWriter, r *http.Request, req
 		token, err := s.wb.EnsureAccess(ctx, acc)
 		if err != nil {
 			s.wb.Report(acc.ID, "invalid", err.Error(), 0)
+			s.wb.MarkFailed(region, acc.ID)
 			last = workbuddy.Failure{Kind: workbuddy.FailureAuth, Message: "WorkBuddy 登录已失效：" + err.Error(), Switchable: true}
 			if cancel != nil {
 				cancel()
@@ -107,6 +108,7 @@ func (s *Server) handleWorkBuddyChat(w http.ResponseWriter, r *http.Request, req
 				return 499
 			}
 			last = workbuddy.Failure{Kind: workbuddy.FailureServer, Message: "WorkBuddy 上游连接失败：" + err.Error(), Retryable: true, Switchable: true}
+			s.wb.MarkFailed(region, acc.ID)
 			s.log.Warn("workbuddy_upstream_error", map[string]any{
 				"requestId": requestID, "provider": providerID, "account": acc.Label,
 				"message": logx.Redact(err.Error(), 300),
@@ -161,11 +163,15 @@ func (s *Server) handleWorkBuddyChat(w http.ResponseWriter, r *http.Request, req
 			if cancel != nil {
 				cancel()
 			}
-			s.log.Warn("workbuddy_channel_reject", map[string]any{
-				"requestId": requestID, "provider": providerID, "account": acc.Label,
-				"code": f.Code, "rewritten": true,
-			})
-			return writeWorkBuddyFailure(w, requestID, f, lastBody)
+			if f.Kind == workbuddy.FailureChannel {
+				s.log.Warn("workbuddy_channel_reject", map[string]any{
+					"requestId": requestID, "provider": providerID, "account": acc.Label,
+					"code": f.Code, "rewritten": true,
+				})
+				s.wb.Report(acc.ID, "", f.Message, 0)
+				s.wb.MarkFailed(region, acc.ID)
+				continue
+			}
 		}
 
 		switch f.Kind {
@@ -187,32 +193,25 @@ func (s *Server) handleWorkBuddyChat(w http.ResponseWriter, r *http.Request, req
 				"requestId": requestID, "provider": providerID, "account": acc.Label, "code": f.Code,
 			})
 		case workbuddy.FailureBusy, workbuddy.FailureRate:
-			if cancel != nil {
-				cancel()
-			}
+			s.wb.Report(acc.ID, "", f.Message, 0)
 			s.log.Warn("workbuddy_rate_limited", map[string]any{
 				"requestId": requestID, "provider": providerID, "account": acc.Label,
 				"kind": f.Kind, "code": f.Code, "resetAt": f.ResetAt,
 			})
-			return writeWorkBuddyFailure(w, requestID, f, lastBody)
 		case workbuddy.FailureServer:
-			if cancel != nil {
-				cancel()
-			}
 			s.log.Warn("workbuddy_upstream_5xx", map[string]any{
 				"requestId": requestID, "provider": providerID, "account": acc.Label,
 				"status": f.Status,
 			})
 		default:
-			if cancel != nil {
-				cancel()
-			}
+			s.wb.Report(acc.ID, "", f.Message, 0)
 			s.log.Warn("workbuddy_request_rejected", map[string]any{
 				"requestId": requestID, "provider": providerID, "account": acc.Label,
 				"status": f.Status, "code": f.Code, "message": logx.Redact(lastBody, 300),
 			})
-			return writeWorkBuddyFailure(w, requestID, f, lastBody)
 		}
+		// 任何报错都撤销当前账号身份：下一次选号切到其余账号中积分最高的一个。
+		s.wb.MarkFailed(region, acc.ID)
 		if cancel != nil {
 			cancel()
 		}
